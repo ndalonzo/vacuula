@@ -43,10 +43,49 @@ export function getCrosshairWorldCoords(canvasRef: React.RefObject<HTMLCanvasEle
     return getWorldCoords(centerX, centerY, offset, zoom, mapSize)
 }
 
+// Even-odd ray casting.
+function isInsidePolygon([x, y]: Point, vertices: Point[]): boolean {
+    let inside = false;
+    for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
+        const [xi, yi] = vertices[i];
+        const [xj, yj] = vertices[j];
+        if ((yi > y) !== (yj > y) && x < xi + (y - yi) * (xj - xi) / (yj - yi)) inside = !inside;
+    }
+    return inside;
+}
+
+// Reference point sent to Gen3 robots with each zone. It has to lie inside the
+// zone: the plain vertex average can fall outside concave (e.g. L-shaped) ones.
 export function calcRelevancy(vertices: Point[]): Point {
-    const x = vertices.reduce((sum, v) => sum + v[0], 0) / vertices.length;
-    const y = vertices.reduce((sum, v) => sum + v[1], 0) / vertices.length;
-    return [x, y];
+    const average: Point = [
+        vertices.reduce((sum, v) => sum + v[0], 0) / vertices.length,
+        vertices.reduce((sum, v) => sum + v[1], 0) / vertices.length,
+    ];
+    if (isInsidePolygon(average, vertices)) return average;
+
+    // Otherwise cut the polygon into horizontal bands between vertex heights and
+    // take the middle of the roomiest inside span.
+    const heights = [...new Set(vertices.map(v => v[1]))].sort((a, b) => a - b);
+    let best = average;
+    let bestSize = 0;
+    for (let h = 1; h < heights.length; h++) {
+        const y = (heights[h - 1] + heights[h]) / 2;
+        const crossings: number[] = [];
+        for (let i = 0, j = vertices.length - 1; i < vertices.length; j = i++) {
+            const [xi, yi] = vertices[i];
+            const [xj, yj] = vertices[j];
+            if ((yi > y) !== (yj > y)) crossings.push(xi + (y - yi) * (xj - xi) / (yj - yi));
+        }
+        crossings.sort((a, b) => a - b);
+        for (let i = 0; i + 1 < crossings.length; i += 2) {
+            const size = (crossings[i + 1] - crossings[i]) * (heights[h] - heights[h - 1]);
+            if (size > bestSize) {
+                bestSize = size;
+                best = [(crossings[i] + crossings[i + 1]) / 2, y];
+            }
+        }
+    }
+    return best;
 }
 
 export const upsertPreserveOrder = <T extends { id: string }>(
